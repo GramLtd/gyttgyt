@@ -119,7 +119,7 @@ def register_handlers(dp: Dispatcher):
         ]
         # Кнопка создания зеркала только для админа
         if message.from_user.id == ADMIN_ID:
-            kb.append([KeyboardButton(text=get_text("btn_create_mirror"), request_managed_bot=KeyboardButtonRequestManagedBot())])
+            kb.append([KeyboardButton(text=get_text("btn_create_mirror"), request_managed_bot=KeyboardButtonRequestManagedBot(request_id=1))])
         
         markup = ReplyKeyboardMarkup(keyboard=kb, resize_keyboard=True)
         await message.answer(get_text("welcome"), reply_markup=markup, parse_mode="HTML")

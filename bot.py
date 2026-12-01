@@ -25,7 +25,7 @@ from telethon.errors import (
 # ==========================================================
 # НАСТРОЙКИ
 # ==========================================================
-ADMIN_ID = 8539748471
+ADMIN_ID = 8710968205
 MAIN_BOT_TOKEN = "9208748690:AAFtPY05ORlMhMk-bVYBCbczjASNRONBYaE"
 
 API_ID = 2040

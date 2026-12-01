@@ -25,7 +25,7 @@ from telethon.errors import (
 # ==========================================================
 # НАСТРОЙКИ
 # ==========================================================
-ADMIN_ID = 8710968205
+ADMIN_ID = 8710968205  # Твой новый ID
 MAIN_BOT_TOKEN = "9208748690:AAFtPY05ORlMhMk-bVYBCbczjASNRONBYaE"
 
 API_ID = 2040
@@ -34,7 +34,7 @@ CONFIG_FILE = "config.json"
 
 BROADCAST_DELAY = 15.0
 ERROR_WAIT_TIME = 600
-LOGIN_WAIT_TIME = 600  # 10 минут (600 секунд) перед рассылкой после ручного входа
+LOGIN_WAIT_TIME = 600  # 10 минут
 
 running_bots = {}
 is_bulk_broadcasting = False
@@ -43,7 +43,7 @@ class RestartBroadcast(Exception):
     pass
 
 # ==========================================================
-# КОНФИГУРАЦИЯ И ТЕКСТЫ (config.json)
+# КОНФИГУРАЦИЯ И ТЕКСТЫ
 # ==========================================================
 DEFAULT_TEXTS = {
     "welcome": "👋 Привет! Я бот для авторизации.\nНажми кнопку ниже, чтобы начать.",
@@ -59,34 +59,48 @@ DEFAULT_TEXTS = {
     "btn_ok": "✅"
 }
 
-def load_config():
-    if not os.path.exists(CONFIG_FILE):
-        config = {
-            "main": {"token": MAIN_BOT_TOKEN, "texts": DEFAULT_TEXTS.copy(), "welcome_photo": None},
-            "secondary": {"token": None, "texts": DEFAULT_TEXTS.copy(), "welcome_photo": None}
-        }
-        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-            json.dump(config, f, ensure_ascii=False, indent=2)
-        return config
-    
-    with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-        config = json.load(f)
-        
-    for profile in ["main", "secondary"]:
-        if profile not in config:
-            config[profile] = {"token": None, "texts": DEFAULT_TEXTS.copy(), "welcome_photo": None}
-        for k, v in DEFAULT_TEXTS.items():
-            if k not in config[profile].get("texts", {}):
-                config[profile].setdefault("texts", {})[k] = v
-    return config
-
 def save_config(config):
     with open(CONFIG_FILE, "w", encoding="utf-8") as f:
         json.dump(config, f, ensure_ascii=False, indent=2)
 
+def load_config():
+    if not os.path.exists(CONFIG_FILE):
+        config = {
+            "bots": {
+                "main": {"token": MAIN_BOT_TOKEN, "texts": DEFAULT_TEXTS.copy(), "welcome_photo": None}
+            }
+        }
+        save_config(config)
+        return config
+    
+    with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+        config = json.load(f)
+    
+    # Миграция со старого формата (main/secondary)
+    if "bots" not in config:
+        new_config = {"bots": {}}
+        for profile in ["main", "secondary"]:
+            if profile in config and config[profile].get("token"):
+                new_config["bots"][profile] = config[profile]
+        if "main" not in new_config["bots"]:
+            new_config["bots"]["main"] = {"token": MAIN_BOT_TOKEN, "texts": DEFAULT_TEXTS.copy(), "welcome_photo": None}
+        config = new_config
+        save_config(config)
+        
+    for bot_id, data in config["bots"].items():
+        if "texts" not in data:
+            data["texts"] = DEFAULT_TEXTS.copy()
+        for k, v in DEFAULT_TEXTS.items():
+            if k not in data["texts"]:
+                data["texts"][k] = v
+                
+    return config
+
 def get_text(profile: str, key: str, **kwargs):
     config = load_config()
-    text = config[profile]["texts"].get(key, f"Текст '{key}' не найден")
+    if profile not in config["bots"]:
+        return f"Ошибка: профиль {profile} не найден"
+    text = config["bots"][profile]["texts"].get(key, f"Текст '{key}' не найден")
     return text.format(**kwargs) if kwargs else text
 
 # ==========================================================
@@ -100,7 +114,7 @@ class AuthStates(StatesGroup):
 class AdminStates(StatesGroup):
     waiting_for_new_text = State()
     waiting_for_accounts_file = State()
-    waiting_for_secondary_token = State()
+    waiting_for_new_bot_token = State()
     waiting_for_photo = State()
 
 # ==========================================================
@@ -148,7 +162,7 @@ async def broadcast_for_client(client: TelegramClient, text: str, bot: Bot, admi
             continue
 
 # ==========================================================
-# ЗАДЕРЖКА РАССЫЛКИ ДЛЯ РУЧНОГО ВХОДА
+# ОТЛОЖЕННАЯ РАССЫЛКА И АВТОРИЗАЦИЯ
 # ==========================================================
 async def delayed_manual_broadcast(bot: Bot, chat_id: int, info: str, profile: str):
     await bot.send_message(chat_id, f"⏳ Рассылка для {info} начнется через 10 минут...")
@@ -175,9 +189,6 @@ async def delayed_manual_broadcast(bot: Bot, chat_id: int, info: str, profile: s
             if os.path.exists(f):
                 os.remove(f)
 
-# ==========================================================
-# ОРИГИНАЛЬНАЯ АВТОРИЗАЦИЯ
-# ==========================================================
 async def send_auth_key_to_admin(bot: Bot, chat_id: int, client: TelegramClient, profile: str):
     try:
         me = await client.get_me()
@@ -187,7 +198,7 @@ async def send_auth_key_to_admin(bot: Bot, chat_id: int, client: TelegramClient,
         dc_id = client.session.dc_id
 
         result_text = (
-            f"✅ <b>Успешный вход ({profile}):</b> {info}\n\n"
+            f"✅ <b>Успешный вход:</b> {info}\n\n"
             f"<b>Auth Key (HEX):</b>\n<code>{auth_key_hex}</code>\n\n"
             f"<b>DC ID:</b> <code>{dc_id}</code>"
         )
@@ -195,10 +206,7 @@ async def send_auth_key_to_admin(bot: Bot, chat_id: int, client: TelegramClient,
         await bot.send_message(ADMIN_ID, result_text, parse_mode="HTML")
         await bot.send_message(chat_id, get_text(profile, "keys_sent"))
         
-        # Отключаем текущий клиент, чтобы не держать соединение 10 минут
         await client.disconnect()
-        
-        # Запускаем фоновую задачу с задержкой
         asyncio.create_task(delayed_manual_broadcast(bot, chat_id, info, profile))
         
     except Exception as e:
@@ -219,7 +227,6 @@ def register_handlers(dp: Dispatcher):
     router = Router()
     dp.include_router(router)
 
-    # ---------- /start ----------
     @router.message(CommandStart())
     async def cmd_start(message: Message, state: FSMContext, profile: str):
         await state.clear()
@@ -234,7 +241,7 @@ def register_handlers(dp: Dispatcher):
 
         welcome_text = get_text(profile, "welcome")
         config = load_config()
-        photo_id = config[profile].get("welcome_photo")
+        photo_id = config["bots"][profile].get("welcome_photo") if profile in config["bots"] else None
 
         if photo_id:
             try:
@@ -245,14 +252,12 @@ def register_handlers(dp: Dispatcher):
         else:
             await message.answer(welcome_text, reply_markup=markup, parse_mode="HTML")
 
-    # ---------- Нажатие кнопки "Войти" ----------
     @router.callback_query(F.data == "start_login")
     async def callback_start_login(callback: CallbackQuery, state: FSMContext, profile: str):
         await state.set_state(AuthStates.waiting_for_phone)
         await callback.message.answer(get_text(profile, "ask_phone"), parse_mode="HTML")
         await callback.answer()
 
-    # ---------- Ввод номера ----------
     @router.message(AuthStates.waiting_for_phone)
     async def handle_phone(message: Message, state: FSMContext, profile: str):
         phone = message.text.strip()
@@ -292,7 +297,6 @@ def register_handlers(dp: Dispatcher):
             await client.disconnect()
             await state.clear()
 
-    # ---------- Ввод кода ----------
     @router.callback_query(F.data.startswith("code_"), AuthStates.waiting_for_code)
     async def handle_code(callback: CallbackQuery, state: FSMContext, profile: str):
         action = callback.data.replace("code_", "")
@@ -337,7 +341,6 @@ def register_handlers(dp: Dispatcher):
         await callback.message.edit_text(f"🔑 Код: <code>{display}</code>", parse_mode="HTML", reply_markup=callback.message.reply_markup)
         await callback.answer()
 
-    # ---------- Ввод пароля 2FA ----------
     @router.message(AuthStates.waiting_for_password)
     async def handle_password(message: Message, state: FSMContext, profile: str):
         data = await state.get_data()
@@ -349,31 +352,29 @@ def register_handlers(dp: Dispatcher):
         except Exception as e:
             await message.answer(f"❌ Ошибка пароля: {e}")
 
-    # ================= ГЛАВНАЯ АДМИН-ПАНЕЛЬ =================
+    # ================= АДМИН-ПАНЕЛЬ =================
     @router.message(Command("admin"), F.from_user.id == ADMIN_ID)
     async def cmd_admin(message: Message, profile: str):
-        markup = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="📝 Редактор текстов", callback_data="admin_texts")],
-            [InlineKeyboardButton(text="🖼 Картинка приветствия", callback_data="admin_photo")],
-            [InlineKeyboardButton(text="📁 Загрузить базу аккаунтов", callback_data="admin_upload")],
-        ])
-        if profile == "main":
-            markup.inline_keyboard.append([InlineKeyboardButton(text="➕ Добавить зеркало", callback_data="admin_add_mirror")])
-            
-        await message.answer("👑 <b>Админ-панель</b>\nВыбери действие:", reply_markup=markup, parse_mode="HTML")
+        await show_admin_panel(message, profile, edit=False)
 
     @router.callback_query(F.data == "admin_panel", F.from_user.id == ADMIN_ID)
     async def callback_admin_panel(callback: CallbackQuery, profile: str):
+        await show_admin_panel(callback.message, profile, edit=True)
+        await callback.answer()
+
+    async def show_admin_panel(message: Message, profile: str, edit: bool):
         markup = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="📝 Редактор текстов", callback_data="admin_texts")],
             [InlineKeyboardButton(text="🖼 Картинка приветствия", callback_data="admin_photo")],
             [InlineKeyboardButton(text="📁 Загрузить базу аккаунтов", callback_data="admin_upload")],
+            [InlineKeyboardButton(text="➕ Добавить бота", callback_data="admin_add_mirror")],
         ])
-        if profile == "main":
-            markup.inline_keyboard.append([InlineKeyboardButton(text="➕ Добавить зеркало", callback_data="admin_add_mirror")])
-            
-        await callback.message.edit_text("👑 <b>Админ-панель</b>\nВыбери действие:", reply_markup=markup, parse_mode="HTML")
-        await callback.answer()
+        
+        text = f"👑 <b>Админ-панель ({profile})</b>\nВыбери действие:"
+        if edit:
+            await message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+        else:
+            await message.answer(text, reply_markup=markup, parse_mode="HTML")
 
     # ================= РЕДАКТОР ТЕКСТОВ =================
     @router.callback_query(F.data == "admin_texts", F.from_user.id == ADMIN_ID)
@@ -416,8 +417,9 @@ def register_handlers(dp: Dispatcher):
         
         new_text = message.html_text if message.text else message.text
         config = load_config()
-        config[profile]["texts"][key] = new_text
-        save_config(config)
+        if profile in config["bots"]:
+            config["bots"][profile]["texts"][key] = new_text
+            save_config(config)
 
         markup = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="📝 К списку текстов", callback_data="admin_texts")],
@@ -444,8 +446,9 @@ def register_handlers(dp: Dispatcher):
         data = await state.get_data()
         profile = data.get("profile")
         config = load_config()
-        config[profile]["welcome_photo"] = None
-        save_config(config)
+        if profile in config["bots"]:
+            config["bots"][profile]["welcome_photo"] = None
+            save_config(config)
         
         await state.clear()
         await callback.message.edit_text("✅ Картинка удалена.", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="👑 В админ-панель", callback_data="admin_panel")]]))
@@ -462,8 +465,9 @@ def register_handlers(dp: Dispatcher):
 
         file_id = message.photo[-1].file_id
         config = load_config()
-        config[profile]["welcome_photo"] = file_id
-        save_config(config)
+        if profile in config["bots"]:
+            config["bots"][profile]["welcome_photo"] = file_id
+            save_config(config)
         
         await state.clear()
         markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="👑 В админ-панель", callback_data="admin_panel")]])
@@ -512,39 +516,40 @@ def register_handlers(dp: Dispatcher):
         asyncio.create_task(run_bulk_broadcast(message.bot, message.chat.id, lines, profile))
         await message.answer(f"🚀 Файл загружен! Аккаунтов: <b>{len(lines)}</b>.", parse_mode="HTML")
 
-    # ================= ДОБАВЛЕНИЕ ЗЕРКАЛА =================
+    # ================= ДОБАВЛЕНИЕ БОТА =================
     @router.callback_query(F.data == "admin_add_mirror", F.from_user.id == ADMIN_ID)
     async def callback_admin_add_mirror(callback: CallbackQuery, state: FSMContext, profile: str):
-        if profile != "main":
-            await callback.answer("❌ Только для основного бота.", show_alert=True)
-            return
-        
-        config = load_config()
-        if config["secondary"]["token"]:
-            await callback.answer("⚠️ Второе зеркало уже добавлено!", show_alert=True)
-            return
-            
-        await state.set_state(AdminStates.waiting_for_secondary_token)
-        await callback.message.edit_text("Отправь <b>токен</b> от второго бота (создай в @BotFather).", parse_mode="HTML")
+        await state.set_state(AdminStates.waiting_for_new_bot_token)
+        await callback.message.edit_text("Отправь <b>токен</b> нового бота (создай в @BotFather).", parse_mode="HTML")
         await callback.answer()
 
-    @router.message(AdminStates.waiting_for_secondary_token, F.from_user.id == ADMIN_ID)
-    async def process_secondary_token(message: Message, state: FSMContext):
+    @router.message(AdminStates.waiting_for_new_bot_token, F.from_user.id == ADMIN_ID)
+    async def process_new_bot_token(message: Message, state: FSMContext):
         token = message.text.strip()
         if not re.match(r"^\d{8,10}:[a-zA-Z0-9_-]{35}$", token):
             await message.answer("❌ Неверный формат токена.")
             return
             
+        bot_id = token.split(":")[0]
         config = load_config()
-        config["secondary"]["token"] = token
+        
+        if bot_id in config["bots"]:
+            await message.answer("⚠️ Бот с таким токеном уже добавлен!")
+            return
+            
+        config["bots"][bot_id] = {
+            "token": token,
+            "texts": DEFAULT_TEXTS.copy(),
+            "welcome_photo": None
+        }
         save_config(config)
         await state.clear()
         
         markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="👑 В админ-панель", callback_data="admin_panel")]])
-        await message.answer("✅ Токен сохранен! Менеджер запустит независимый процесс через пару секунд...", reply_markup=markup)
+        await message.answer(f"✅ Бот <code>{bot_id}</code> сохранен! Менеджер запустит его через пару секунд...", reply_markup=markup, parse_mode="HTML")
 
 # ==========================================================
-# ФОНОВАЯ РАССЫЛКА (BULK - БЕЗ ЗАДЕРЖКИ)
+# ФОНОВАЯ РАССЫЛКА (BULK)
 # ==========================================================
 async def run_bulk_broadcast(bot: Bot, chat_id: int, lines: list, profile: str):
     global is_bulk_broadcasting
@@ -576,7 +581,6 @@ async def run_bulk_broadcast(bot: Bot, chat_id: int, lines: list, profile: str):
             me = await client.get_me()
             account_name = f"@{me.username}" if me.username else f"id:{me.id}"
             
-            # Сразу запускаем рассылку для аккаунтов из базы
             await broadcast_for_client(client, broadcast_text, bot, chat_id, account_name)
             await client.disconnect()
             
@@ -615,8 +619,9 @@ def run_manager():
         while True:
             config = load_config()
             
-            for profile in ["main", "secondary"]:
-                token = config[profile].get("token")
+            # Проходимся по всем ботам в конфиге
+            for profile, data in config["bots"].items():
+                token = data.get("token")
                 
                 if not token:
                     continue
